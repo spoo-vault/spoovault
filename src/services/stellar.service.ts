@@ -1,3 +1,5 @@
+import { triggerHaptic } from "../utils/haptics";
+
 // Stellar SDK packages are loaded lazily so Soroban support stays out of the
 // initial application bundle while Vite can still split them into vendor chunks.
 //
@@ -1011,8 +1013,11 @@ const executeSorobanCall = async (
   }
 
   if (!signedXdr) {
+    triggerHaptic("error");
     throw new Error("Transaction signing rejected or failed");
   }
+
+  triggerHaptic("signSuccess");
   
   // 8. Submit the transaction
   const signedTx = sdk.TransactionBuilder.fromXDR(signedXdr, sdk.Networks.TESTNET);
@@ -2091,6 +2096,7 @@ const signIdentityBindingWithMetaMask = async (
     activeSigner = await provider.getSigner();
   }
   const signature = await activeSigner.signMessage(ethersMod.getBytes(messageHash));
+  triggerHaptic("signSuccess");
   const parsed = ethersMod.Signature.from(signature);
   return { signature, recoveryId: parsed.yParity };
 };
