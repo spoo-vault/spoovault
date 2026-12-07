@@ -10,8 +10,10 @@ import {
   FiKey,
   FiDownload,
   FiLock,
+  FiZap,
 } from "react-icons/fi";
 import { useWeb3 } from "../context/Web3Context";
+import { FeePrioritySelector } from "../components/stellar/FeePrioritySelector";
 import { formatDate, shortenAddress } from "../utils/helpers";
 import { toast } from "react-hot-toast";
 import { buttonClasses } from "../utils/buttonClasses";
@@ -33,6 +35,9 @@ const Profile = () => {
     account,
     isConnected,
     connect,
+    stellarNetwork,
+    transactionPriority,
+    setTransactionPriority,
   } = useWeb3();
   const [nickname, setNickname] = useState("");
   const [theme, setTheme] = useState<"ember" | "midnight">("ember");
@@ -527,6 +532,30 @@ const Profile = () => {
           Save Changes
         </Button>
       </div>
+
+      <Card className="border border-gray-800 bg-gray-900/40 backdrop-blur-sm">
+        <CardHeader className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-brand-700 to-brand-900 flex items-center justify-center">
+            <FiZap className="text-white" />
+          </div>
+          <div>
+            <h2 className="text-lg font-semibold">Stellar Transaction Fee Priority</h2>
+            <p className="text-sm text-gray-400">
+              Dynamic surge-pricing buffer sourced from Horizon fee statistics
+            </p>
+          </div>
+        </CardHeader>
+        <CardBody>
+          <FeePrioritySelector
+            value={transactionPriority}
+            onChange={(priority) => {
+              setTransactionPriority(priority);
+              toast.success(`Stellar fee priority set to ${priority}`);
+            }}
+            network={stellarNetwork}
+          />
+        </CardBody>
+      </Card>
 
       <Card className="border border-gray-800 bg-gray-900/40 backdrop-blur-sm">
         <CardHeader className="flex items-center justify-between gap-3">

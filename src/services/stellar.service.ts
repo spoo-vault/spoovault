@@ -3,6 +3,19 @@
 //
 // import { isConnected, getAddress } from "@stellar/freighter-api";
 // import { rpc } from "@stellar/stellar-sdk";
+import {
+  estimateDynamicFee,
+  fetchHorizonFeeStats,
+  getHorizonUrl,
+  getStoredTransactionPriority,
+  isTransactionPriority,
+  setStoredTransactionPriority,
+  type EstimateDynamicFeeOptions,
+  type FeeEstimate,
+  type FetchFeeStatsOptions,
+  type NormalizedFeeStats,
+  type TransactionPriority,
+} from "../utils/stellarFee";
 
 // ---------------------------------------------------------------------------
 // Freighter wallet-change subscription types
@@ -198,6 +211,35 @@ export interface StellarPendingApprovalData {
 let activeAccount: string | null = null;
 const sorobanRpcUrl = "https://soroban-testnet.stellar.org";
 let contractId = "";
+let transactionPriority: TransactionPriority = getStoredTransactionPriority();
+
+export const getTransactionPriority = (): TransactionPriority => transactionPriority;
+
+export const setTransactionPriority = (priority: TransactionPriority): void => {
+  if (!isTransactionPriority(priority)) return;
+  transactionPriority = priority;
+  setStoredTransactionPriority(priority);
+};
+
+export const getFeeStats = async (
+  options: FetchFeeStatsOptions = {}
+): Promise<NormalizedFeeStats> => {
+  return fetchHorizonFeeStats({
+    network: options.network ?? (activeNetwork || "TESTNET"),
+    ...options,
+  });
+};
+
+export const estimateTransactionFee = async (
+  priority?: TransactionPriority,
+  options: EstimateDynamicFeeOptions = {}
+): Promise<FeeEstimate> => {
+  const effectivePriority = priority ?? transactionPriority;
+  return estimateDynamicFee(effectivePriority, {
+    network: options.network ?? (activeNetwork || "TESTNET"),
+    ...options,
+  });
+};
 
 export const getRpcUrl = (): string => {
   const url = import.meta.env.VITE_STELLAR_RPC_URL as string | undefined;
@@ -902,7 +944,8 @@ const executeSorobanQuery = async (
 const executeSorobanCall = async (
   functionName: string,
   args: any[],
-  contractAddressOverride?: string
+  contractAddressOverride?: string,
+  callOptions?: { priority?: TransactionPriority; maxFeeCapStroops?: number }
 ): Promise<any> => {
   if (!activeAccount) throw new Error("Wallet not connected");
   
@@ -910,8 +953,13 @@ const executeSorobanCall = async (
   const server = new sdk.rpc.Server(sorobanRpcUrl);
   const contractAddress = contractAddressOverride || getContractId();
   
-  // 1. Fetch source account
-  const sourceAccount = await server.getAccount(activeAccount);
+  // 1. Fetch source account & dynamic fee estimate
+  const [sourceAccount, feeEstimate] = await Promise.all([
+    server.getAccount(activeAccount),
+    estimateTransactionFee(callOptions?.priority, {
+      maxFeeCapStroops: callOptions?.maxFeeCapStroops,
+    }),
+  ]);
   
   // 2. Convert arguments
   const scArgs = args.map(arg => {
@@ -929,7 +977,7 @@ const executeSorobanCall = async (
     return sdk.nativeToScVal(arg);
   });
   
-  // 3. Build Operation & Base transaction
+  // 3. Build Operation & Base transaction with dynamic surge-buffered fee
   const op = sdk.Operation.invokeContractFunction({
     contract: contractAddress,
     function: functionName,
@@ -937,7 +985,7 @@ const executeSorobanCall = async (
   });
   
   const tx = new sdk.TransactionBuilder(sourceAccount, {
-    fee: "100",
+    fee: feeEstimate.feeString,
     networkPassphrase: sdk.Networks.TESTNET,
   })
     .addOperation(op)
@@ -2147,7 +2195,12 @@ export const stellarService = {
   getActiveNetwork,
   getNetwork,
   getRpcUrl,
+  getHorizonUrl,
   getContractId,
+  getTransactionPriority,
+  setTransactionPriority,
+  getFeeStats,
+  estimateTransactionFee,
   subscribeToWalletChanges,
   createVault,
   getVault,

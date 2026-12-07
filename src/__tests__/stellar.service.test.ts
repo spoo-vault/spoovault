@@ -72,7 +72,9 @@ vi.mock('@stellar/freighter-api', () => ({
 }));
 
 import { stellarService } from '../services/stellar.service';
+import { clearFeeStatsCache } from '../utils/stellarFee';
 import * as freighter from '@stellar/freighter-api';
+import * as stellarSdk from '@stellar/stellar-sdk';
 
 class MockLocalStorage {
   private store: Record<string, string> = {};
@@ -416,5 +418,72 @@ describe('stellarService - emergency unlock delay', () => {
     expect(schedule.unlockBlock).toBeGreaterThan(0);
     const state = await stellarService.getReleaseState(1);
     expect(state.emergencyMode).toBe(true);
+  });
+});
+
+describe('stellarService - dynamic fee estimation integration', () => {
+  beforeEach(() => {
+    clearFeeStatsCache();
+    stellarService.setTransactionPriority('normal');
+  });
+
+  it('uses Horizon fee_stats surge buffer in TransactionBuilder when priority is fast', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        last_ledger: '555000',
+        last_ledger_base_fee: '100',
+        ledger_capacity_usage: '0.95',
+        fee_charged: {
+          min: '100',
+          mode: '1000',
+          max: '10000',
+          p10: '100',
+          p20: '200',
+          p30: '300',
+          p40: '500',
+          p50: '1000',
+          p60: '1500',
+          p70: '2000',
+          p80: '3000',
+          p90: '4000',
+          p95: '6000',
+          p99: '9000',
+        },
+        max_fee: {
+          min: '100',
+          mode: '1000',
+          max: '10000',
+          p10: '100',
+          p20: '200',
+          p30: '300',
+          p40: '500',
+          p50: '1000',
+          p60: '1500',
+          p70: '2000',
+          p80: '3000',
+          p90: '4000',
+          p95: '6000',
+          p99: '9000',
+        },
+      }),
+    } as Response);
+
+    try {
+      await setupWallet();
+      stellarService.setTransactionPriority('fast');
+      expect(stellarService.getTransactionPriority()).toBe('fast');
+
+      await stellarService.invokeSorobanContract('create_vault', ['Vault', 'Desc']);
+
+      const txBuilderMock = stellarSdk.TransactionBuilder as unknown as ReturnType<typeof vi.fn>;
+      const lastCall = txBuilderMock.mock.calls[txBuilderMock.mock.calls.length - 1];
+      expect(lastCall).toBeDefined();
+      const txOptions = lastCall?.[1] as { fee?: string };
+      expect(Number(txOptions.fee)).toBeGreaterThan(6000);
+    } finally {
+      fetchSpy.mockRestore();
+      stellarService.setTransactionPriority('normal');
+    }
   });
 });

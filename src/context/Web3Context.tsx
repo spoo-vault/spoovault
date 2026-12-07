@@ -5,6 +5,7 @@ import {
   stellarService,
   type StellarWalletChangeEvent,
 } from "../services/stellar.service";
+import type { TransactionPriority } from "../utils/stellarFee";
 import { sorobanEventIndexer } from "../services/sorobanEventIndexer.service";
 import { blsKeyringService } from "../services/blsKeyring.service";
 import type { BLSKeyPair, BLSSignatureShare, BLSAggregatedApprovalPayload } from "../types/bls";
@@ -44,6 +45,8 @@ interface Web3ContextType {
   ecosystem: "stellar";
   setEcosystem: (eco: "stellar") => void;
   stellarNetwork: string | null;
+  transactionPriority: TransactionPriority;
+  setTransactionPriority: (priority: TransactionPriority) => void;
   blsKeyPair: BLSKeyPair | null;
   generateBLSKey: () => Promise<BLSKeyPair>;
   registerBLSKeyForVault: (vaultId: number) => Promise<void>;
@@ -68,7 +71,15 @@ export const Web3Provider = ({ children }: { children: ReactNode }) => {
   const [isConnectModalOpen, setIsConnectModalOpen] = useState(false);
   const [walletType, setWalletType] = useState<"freighter" | "demo" | "albedo" | null>(null);
   const [stellarNetwork, setStellarNetwork] = useState<string | null>("TESTNET");
+  const [transactionPriority, setTransactionPriorityState] = useState<TransactionPriority>(
+    () => stellarService.getTransactionPriority()
+  );
   const [blsKeyPair, setBlsKeyPair] = useState<BLSKeyPair | null>(null);
+
+  const setTransactionPriority = useCallback((priority: TransactionPriority) => {
+    stellarService.setTransactionPriority(priority);
+    setTransactionPriorityState(priority);
+  }, []);
 
   const autoConnectAttemptRef = useRef(0);
   const autoConnectSuppressedRef = useRef(false);
@@ -438,6 +449,8 @@ export const Web3Provider = ({ children }: { children: ReactNode }) => {
     ecosystem,
     setEcosystem,
     stellarNetwork,
+    transactionPriority,
+    setTransactionPriority,
     blsKeyPair,
     generateBLSKey,
     registerBLSKeyForVault,
