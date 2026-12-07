@@ -12,6 +12,14 @@ import {
   type CachedVault,
   type OfflineNetwork,
 } from "./db";
+import {
+  offlineVaultCacheService,
+  type CachedBinaryEntry,
+  type CacheEntryMeta,
+  type CachePutOptions,
+  type OfflineVaultCacheService,
+  type VaultPreviewPayload,
+} from "../offlineVaultCache.service";
 
 const NETWORK_ERROR_PATTERNS: RegExp[] = [
   /failed to fetch/i,
@@ -239,3 +247,35 @@ export const readPublicKeyCache = async (
   const cached = await getCachedPublicKey(address, network);
   return cached === null ? null : cached;
 };
+
+// ---------------------------------------------------------------------------
+// Encrypted offline vault preview & document thumbnail cache (OPFS / IDB)
+// ---------------------------------------------------------------------------
+
+export const writeVaultPreviewCache = async (
+  vaultId: string | number,
+  preview: VaultPreviewPayload,
+  options?: Omit<CachePutOptions, "kind">,
+  cache: OfflineVaultCacheService = offlineVaultCacheService
+): Promise<CacheEntryMeta> => cache.cacheVaultPreview(vaultId, preview, options);
+
+export const readVaultPreviewCache = async <
+  T extends VaultPreviewPayload = VaultPreviewPayload,
+>(
+  vaultId: string | number,
+  cache: OfflineVaultCacheService = offlineVaultCacheService
+): Promise<T | null> => cache.getVaultPreview<T>(vaultId);
+
+export const writeDocumentThumbnailCache = async (
+  documentId: string | number,
+  thumbnail: Uint8Array | ArrayBuffer | Blob,
+  contentType = "image/webp",
+  options?: Omit<CachePutOptions, "kind" | "contentType">,
+  cache: OfflineVaultCacheService = offlineVaultCacheService
+): Promise<CacheEntryMeta> =>
+  cache.cacheDocumentThumbnail(documentId, thumbnail, contentType, options);
+
+export const readDocumentThumbnailCache = async (
+  documentId: string | number,
+  cache: OfflineVaultCacheService = offlineVaultCacheService
+): Promise<CachedBinaryEntry | null> => cache.getDocumentThumbnail(documentId);
