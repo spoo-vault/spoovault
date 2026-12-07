@@ -58,6 +58,7 @@ import {
   importStreamingKey,
 } from "../services/streamingCrypto.service";
 import { storageProviderService } from "../services/storageProvider.service";
+import { createZeroizedBlobUrl } from "../utils/memoryZeroize";
 
 type WordArray = { words: number[]; sigBytes: number };
 type ImportedKeyPayload = {
@@ -83,6 +84,7 @@ const wordArrayToUint8Array = (wordArray: WordArray): Uint8Array => {
   for (let i = 0; i < sigBytes; i++) {
     u8[i] = (words[i >>> 2] >>> (24 - (i % 4) * 8)) & 0xff;
   }
+  words.fill(0);
   return u8;
 };
 
@@ -881,12 +883,9 @@ const Documents = () => {
           return;
         }
 
-        // Browsers without File System Access API: collect decrypted bytes.
+        // Browsers without File System Access API: collect decrypted bytes and zero-wipe immediately.
         const bytes = await collectStream(result.decrypted);
-        const arrayBuffer = new ArrayBuffer(bytes.byteLength);
-        new Uint8Array(arrayBuffer).set(bytes);
-        const blob = new Blob([arrayBuffer], { type: result.type });
-        const url = URL.createObjectURL(blob);
+        const { url } = createZeroizedBlobUrl(bytes, result.type);
         const link = document.createElement("a");
         link.href = url;
         link.download = result.name;
@@ -895,10 +894,7 @@ const Documents = () => {
         return;
       }
 
-      const arrayBuffer = new ArrayBuffer(result.bytes.byteLength);
-      new Uint8Array(arrayBuffer).set(result.bytes);
-      const blob = new Blob([arrayBuffer], { type: result.type });
-      const url = URL.createObjectURL(blob);
+      const { url } = createZeroizedBlobUrl(result.bytes, result.type);
       const link = document.createElement("a");
       link.href = url;
       link.download = result.name;
@@ -917,10 +913,7 @@ const Documents = () => {
         result.mode === "streaming"
           ? await collectStream(result.decrypted)
           : result.bytes;
-      const arrayBuffer = new ArrayBuffer(bytes.byteLength);
-      new Uint8Array(arrayBuffer).set(bytes);
-      const blob = new Blob([arrayBuffer], { type: result.type });
-      const url = URL.createObjectURL(blob);
+      const { url } = createZeroizedBlobUrl(bytes, result.type);
       window.open(url, "_blank");
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (error: any) {

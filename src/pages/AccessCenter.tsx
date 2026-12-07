@@ -52,6 +52,7 @@ import {
   importStreamingKey,
 } from "../services/streamingCrypto.service";
 import { storageProviderService } from "../services/storageProvider.service";
+import { createZeroizedBlobUrl } from "../utils/memoryZeroize";
 import { BLSKeyManagementModal } from "../components/modals/BLSKeyManagementModal";
 // reconstructSecret is available for on-chain SSS share reconstruction when needed
 // import { reconstructSecret } from "../services/secrets.service";
@@ -735,10 +736,7 @@ const AccessCenter = () => {
         }
 
         const bytes = await collectStream(result.decrypted);
-        const arrayBuffer = new ArrayBuffer(bytes.byteLength);
-        new Uint8Array(arrayBuffer).set(bytes);
-        const blob = new Blob([arrayBuffer], { type: result.type });
-        const url = URL.createObjectURL(blob);
+        const { url } = createZeroizedBlobUrl(bytes, result.type);
         const link = document.createElement("a");
         link.href = url;
         link.download = result.name;
@@ -747,10 +745,7 @@ const AccessCenter = () => {
         return;
       }
 
-      const arrayBuffer = new ArrayBuffer(result.bytes.byteLength);
-      new Uint8Array(arrayBuffer).set(result.bytes);
-      const blob = new Blob([arrayBuffer], { type: result.type });
-      const url = URL.createObjectURL(blob);
+      const { url } = createZeroizedBlobUrl(result.bytes, result.type);
       const link = document.createElement("a");
       link.href = url;
       link.download = result.name;
@@ -769,10 +764,7 @@ const AccessCenter = () => {
         result.mode === "streaming"
           ? await collectStream(result.decrypted)
           : result.bytes;
-      const arrayBuffer = new ArrayBuffer(bytes.byteLength);
-      new Uint8Array(arrayBuffer).set(bytes);
-      const blob = new Blob([arrayBuffer], { type: result.type });
-      const url = URL.createObjectURL(blob);
+      const { url } = createZeroizedBlobUrl(bytes, result.type);
       window.open(url, "_blank");
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (error: any) {
