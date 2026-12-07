@@ -4,6 +4,8 @@
 // import { isConnected, getAddress } from "@stellar/freighter-api";
 // import { rpc } from "@stellar/stellar-sdk";
 
+import { friendbotService } from "./friendbot.service";
+
 // ---------------------------------------------------------------------------
 // Freighter wallet-change subscription types
 // ---------------------------------------------------------------------------
@@ -458,12 +460,8 @@ export const connectDemoWallet = async (providedSecret?: string): Promise<string
   activeWalletType = "demo";
   activeNetwork = "TESTNET";
 
-  // Auto-fund via Friendbot on testnet in background
-  try {
-    void fetch(`https://friendbot.stellar.org/?addr=${pubKey}`).catch(() => {});
-  } catch {
-    // ignore
-  }
+  // Auto-fund via Friendbot rate-limiter & fallback service on testnet in background
+  void friendbotService.fundAccount(pubKey).catch(() => {});
 
   return pubKey;
 };

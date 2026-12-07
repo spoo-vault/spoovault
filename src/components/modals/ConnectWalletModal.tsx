@@ -13,6 +13,7 @@ import {
 } from "react-icons/fi";
 import { useWeb3 } from "../../context/Web3Context";
 import { stellarService } from "../../services/stellar.service";
+import FriendbotCooldownBanner from "../stellar/FriendbotCooldownBanner";
 import { toast } from "react-hot-toast";
 
 interface ConnectWalletModalProps {
@@ -163,6 +164,9 @@ export const ConnectWalletModal: React.FC<ConnectWalletModalProps> = ({
             </div>
           </div>
         )}
+
+        {/* Friendbot Faucet Cooldown / Fallback Banner */}
+        <FriendbotCooldownBanner variant="inline" />
 
         {/* Wallet Options */}
         <div className="mt-5 space-y-3">
