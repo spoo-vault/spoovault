@@ -26,6 +26,8 @@ import { toast } from "react-hot-toast";
 import { buttonClasses } from "../utils/buttonClasses";
 import BrandLogo from "../components/BrandLogo";
 import OfflineBanner from "../components/offline/OfflineBanner";
+import NetworkHealthTicker from "../components/NetworkHealthTicker";
+import { useStellarNetworkHealth } from "../hooks/useStellarNetworkHealth";
 
 const AppLayout = () => {
   const location = useLocation();
@@ -43,6 +45,7 @@ const AppLayout = () => {
   const [desktopSidebarExpanded, setDesktopSidebarExpanded] = useState(true);
   const [pendingApprovalCount, setPendingApprovalCount] = useState(0);
   const desktopMenuRef = useRef<HTMLDivElement | null>(null);
+  const networkHealth = useStellarNetworkHealth();
 
   useEffect(() => {
     setMobileDrawerOpen(false);
@@ -612,6 +615,9 @@ const AppLayout = () => {
             )}
           </div>
         </div>
+        <div className="border-t border-gray-800/60 bg-gray-950/80 px-3.5 py-1.5 flex items-center justify-center">
+          <NetworkHealthTicker health={networkHealth} compact />
+        </div>
       </header>
 
       {/* Mobile Off-Canvas Sliding Drawer Backdrop */}
@@ -754,10 +760,13 @@ const AppLayout = () => {
       </aside>
 
       <main
-        className={`min-h-screen pt-20 pb-8 lg:pt-0 lg:pb-0 transition-[margin] duration-300 ${
+        className={`min-h-screen pt-28 pb-8 lg:pt-0 lg:pb-0 transition-[margin] duration-300 ${
           desktopSidebarExpanded ? "lg:ml-[20rem]" : "lg:ml-[4.5rem]"
         }`}
       >
+        <header className="hidden lg:flex sticky top-0 z-30 h-14 items-center justify-end border-b border-gray-800/70 bg-gray-950/80 backdrop-blur-xl px-8">
+          <NetworkHealthTicker health={networkHealth} />
+        </header>
         <div className="p-4 lg:p-8">
           <div className="max-w-7xl mx-auto">
             <Outlet />
