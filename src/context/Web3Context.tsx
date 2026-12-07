@@ -44,6 +44,10 @@ interface Web3ContextType {
   ecosystem: "stellar";
   setEcosystem: (eco: "stellar") => void;
   stellarNetwork: string | null;
+  expectedStellarNetwork: string;
+  isNetworkMismatch: boolean;
+  sessionRevision: number;
+  refreshWalletSession: () => Promise<void>;
   blsKeyPair: BLSKeyPair | null;
   generateBLSKey: () => Promise<BLSKeyPair>;
   registerBLSKeyForVault: (vaultId: number) => Promise<void>;
@@ -68,8 +72,12 @@ export const Web3Provider = ({ children }: { children: ReactNode }) => {
   const [isConnectModalOpen, setIsConnectModalOpen] = useState(false);
   const [walletType, setWalletType] = useState<"freighter" | "demo" | "albedo" | null>(null);
   const [stellarNetwork, setStellarNetwork] = useState<string | null>("TESTNET");
+  const [sessionRevision, setSessionRevision] = useState(0);
   const [blsKeyPair, setBlsKeyPair] = useState<BLSKeyPair | null>(null);
 
+  const accountRef = useRef<string | null>(null);
+  const walletTypeRef = useRef<"freighter" | "demo" | "albedo" | null>(null);
+  const networkRef = useRef<string | null>("TESTNET");
   const autoConnectAttemptRef = useRef(0);
   const autoConnectSuppressedRef = useRef(false);
   const autoConnectTimerRef = useRef<number | null>(null);
@@ -124,9 +132,17 @@ export const Web3Provider = ({ children }: { children: ReactNode }) => {
     try {
       const address = await stellarService.initialize();
       if (address) {
+        accountRef.current = address;
         setAccount(address);
+        const resolvedType =
+          typeof stellarService.getWalletType === "function"
+            ? stellarService.getWalletType()
+            : "freighter";
+        walletTypeRef.current = resolvedType;
+        setWalletType(resolvedType);
         const network = await stellarService.getNetwork().catch(() => null);
         if (network) {
+          networkRef.current = network;
           setStellarNetwork(network);
           validateStellarNetwork(network);
         }
@@ -202,15 +218,63 @@ export const Web3Provider = ({ children }: { children: ReactNode }) => {
     let cancelled = false;
     const handleWalletChange = (event: StellarWalletChangeEvent) => {
       if (cancelled) return;
-      if (event.account) {
+      if (walletTypeRef.current === "demo" || walletTypeRef.current === "albedo") {
+        return;
+      }
+
+      if (event.account && event.account !== accountRef.current) {
+        const previousAccount = accountRef.current;
+        accountRef.current = event.account;
+        contractService.clear();
         setAccount(event.account);
+        walletTypeRef.current = "freighter";
+        setWalletType("freighter");
+        setSessionRevision((prev) => prev + 1);
+
+        sorobanEventIndexer.stop();
+        const relayUrl = import.meta.env.VITE_SOROBAN_EVENT_RELAY_URL as string | undefined;
+        sorobanEventIndexer.start(
+          stellarService.getRpcUrl(),
+          stellarService.getContractId(),
+          relayUrl
+        );
+
+        if (typeof window !== "undefined" && typeof CustomEvent === "function") {
+          window.dispatchEvent(
+            new CustomEvent("spoovault-wallet-changed", {
+              detail: {
+                account: event.account,
+                previousAccount,
+                network: event.network ?? networkRef.current,
+              },
+            })
+          );
+        }
+
+        const shortAddr = `${event.account.slice(0, 6)}...${event.account.slice(-4)}`;
         toast.success(
-          `Freighter active: ${event.account.slice(0, 6)}...${event.account.slice(-4)}`
+          previousAccount
+            ? `Switched Freighter account: ${shortAddr}`
+            : `Freighter active: ${shortAddr}`
         );
       }
+
       if (event.network) {
-        setStellarNetwork(event.network);
-        validateStellarNetwork(event.network);
+        const nextNetwork = event.network.trim();
+        const prevNetwork = (networkRef.current || "").toUpperCase();
+        if (nextNetwork && nextNetwork.toUpperCase() !== prevNetwork) {
+          const wasMismatch =
+            Boolean(prevNetwork) && prevNetwork !== EXPECTED_STELLAR_NETWORK;
+          networkRef.current = nextNetwork;
+          setStellarNetwork(nextNetwork);
+          if (nextNetwork.toUpperCase() !== EXPECTED_STELLAR_NETWORK) {
+            validateStellarNetwork(nextNetwork);
+          } else if (wasMismatch) {
+            contractService.clear();
+            setSessionRevision((prev) => prev + 1);
+            toast.success("Switched back to Stellar Testnet");
+          }
+        }
       }
     };
 
@@ -220,6 +284,10 @@ export const Web3Provider = ({ children }: { children: ReactNode }) => {
       .getNetwork()
       .then((network) => {
         if (cancelled || !network) return;
+        if (walletTypeRef.current === "demo" || walletTypeRef.current === "albedo") {
+          return;
+        }
+        networkRef.current = network;
         setStellarNetwork(network);
         validateStellarNetwork(network);
       })
@@ -231,6 +299,52 @@ export const Web3Provider = ({ children }: { children: ReactNode }) => {
     };
   }, [validateStellarNetwork]);
 
+  const refreshWalletSession = useCallback(async () => {
+    if (walletTypeRef.current === "demo" || walletTypeRef.current === "albedo") {
+      return;
+    }
+    try {
+      const [address, network] = await Promise.all([
+        stellarService.initialize(),
+        stellarService.getNetwork().catch(() => ""),
+      ]);
+
+      if (address && address !== accountRef.current) {
+        contractService.clear();
+        accountRef.current = address;
+        setAccount(address);
+        walletTypeRef.current = "freighter";
+        setWalletType("freighter");
+        setSessionRevision((prev) => prev + 1);
+      }
+
+      if (network) {
+        const normalized = network.trim();
+        const wasMismatch = Boolean(
+          networkRef.current &&
+            networkRef.current.toUpperCase() !== EXPECTED_STELLAR_NETWORK
+        );
+        networkRef.current = normalized;
+        setStellarNetwork(normalized);
+
+        if (normalized.toUpperCase() === EXPECTED_STELLAR_NETWORK) {
+          if (wasMismatch) {
+            contractService.clear();
+            setSessionRevision((prev) => prev + 1);
+            toast.success("Connected to Stellar Testnet");
+          }
+        } else {
+          toast.error(
+            `Freighter is still on "${normalized}". Please switch to Stellar Testnet in Freighter.`
+          );
+        }
+      }
+    } catch (err) {
+      console.warn("Failed to refresh Freighter wallet session:", err);
+      toast.error("Unable to read Freighter wallet state. Ensure Freighter is unlocked.");
+    }
+  }, []);
+
   const openConnectModal = useCallback(() => setIsConnectModalOpen(true), []);
   const closeConnectModal = useCallback(() => setIsConnectModalOpen(false), []);
 
@@ -239,6 +353,9 @@ export const Web3Provider = ({ children }: { children: ReactNode }) => {
     setIsConnecting(true);
     try {
       const address = await stellarService.connectDemoWallet(secretKey);
+      accountRef.current = address;
+      walletTypeRef.current = "demo";
+      networkRef.current = "TESTNET";
       setAccount(address);
       setWalletType("demo");
       const relayUrl = import.meta.env.VITE_SOROBAN_EVENT_RELAY_URL as string | undefined;
@@ -258,6 +375,9 @@ export const Web3Provider = ({ children }: { children: ReactNode }) => {
     setIsConnecting(true);
     try {
       const address = await stellarService.connectAlbedoWallet();
+      accountRef.current = address;
+      walletTypeRef.current = "albedo";
+      networkRef.current = "TESTNET";
       setAccount(address);
       setWalletType("albedo");
       const relayUrl = import.meta.env.VITE_SOROBAN_EVENT_RELAY_URL as string | undefined;
@@ -302,6 +422,8 @@ export const Web3Provider = ({ children }: { children: ReactNode }) => {
       }
 
       const address = await stellarService.connectWallet();
+      accountRef.current = address;
+      walletTypeRef.current = "freighter";
       setAccount(address);
       setWalletType("freighter");
 
@@ -315,6 +437,7 @@ export const Web3Provider = ({ children }: { children: ReactNode }) => {
 
       const network = await stellarService.getNetwork().catch(() => "TESTNET");
       if (network) {
+        networkRef.current = network;
         setStellarNetwork(network);
         validateStellarNetwork(network);
       }
@@ -340,8 +463,12 @@ export const Web3Provider = ({ children }: { children: ReactNode }) => {
 
     stellarService.clear();
     sorobanEventIndexer.stop();
+    accountRef.current = null;
+    walletTypeRef.current = null;
+    networkRef.current = "TESTNET";
     setAccount(null);
     setWalletType(null);
+    setStellarNetwork("TESTNET");
     contractService.clear();
 
     if (notify) {
@@ -416,6 +543,13 @@ export const Web3Provider = ({ children }: { children: ReactNode }) => {
     toast.success("Batch threshold approval executed on Soroban with BLS aggregation!");
   };
 
+  const isFreighterSession =
+    Boolean(account) && walletType !== "demo" && walletType !== "albedo";
+  const isNetworkMismatch =
+    isFreighterSession &&
+    Boolean(stellarNetwork) &&
+    stellarNetwork!.toUpperCase() !== EXPECTED_STELLAR_NETWORK;
+
   const value = {
     provider: null,
     signer: null,
@@ -438,6 +572,10 @@ export const Web3Provider = ({ children }: { children: ReactNode }) => {
     ecosystem,
     setEcosystem,
     stellarNetwork,
+    expectedStellarNetwork: EXPECTED_STELLAR_NETWORK,
+    isNetworkMismatch,
+    sessionRevision,
+    refreshWalletSession,
     blsKeyPair,
     generateBLSKey,
     registerBLSKeyForVault,

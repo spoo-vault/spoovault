@@ -26,6 +26,7 @@ import { toast } from "react-hot-toast";
 import { buttonClasses } from "../utils/buttonClasses";
 import BrandLogo from "../components/BrandLogo";
 import OfflineBanner from "../components/offline/OfflineBanner";
+import NetworkMismatchBanner from "../components/NetworkMismatchBanner";
 
 const AppLayout = () => {
   const location = useLocation();
@@ -36,6 +37,8 @@ const AppLayout = () => {
     disconnect,
     openConnectModal,
     walletType,
+    isNetworkMismatch,
+    stellarNetwork,
   } = useWeb3();
   const [nickname, setNickname] = useState("");
   const [desktopMenuOpen, setDesktopMenuOpen] = useState(false);
@@ -406,11 +409,17 @@ const AppLayout = () => {
                     className={`w-2 h-2 rounded-full flex-shrink-0 ${
                       !isConnected
                         ? "bg-gray-500"
+                        : isNetworkMismatch
+                        ? "bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.6)]"
                         : "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.6)]"
                     }`}
                   />
                   <p className="text-[11px] font-semibold truncate text-purple-200">
-                    {!isConnected ? "Freighter Disconnected" : "Stellar Testnet"}
+                    {!isConnected
+                      ? "Freighter Disconnected"
+                      : isNetworkMismatch
+                      ? `Wrong Network (${stellarNetwork})`
+                      : "Stellar Testnet"}
                   </p>
                 </div>
                 <button
@@ -758,6 +767,7 @@ const AppLayout = () => {
           desktopSidebarExpanded ? "lg:ml-[20rem]" : "lg:ml-[4.5rem]"
         }`}
       >
+        <NetworkMismatchBanner />
         <div className="p-4 lg:p-8">
           <div className="max-w-7xl mx-auto">
             <Outlet />

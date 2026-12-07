@@ -10,11 +10,32 @@
 export interface StellarWalletChangeEvent {
   account?: string;
   network?: string;
+  networkPassphrase?: string;
 }
 
 export type StellarWalletChangeListener = (event: StellarWalletChangeEvent) => void;
 
 export type StellarUnsubscribe = () => void;
+
+export interface FreighterWatchChangesInstance {
+  watch: (
+    callback: (changes: {
+      address?: string;
+      publicKey?: string;
+      network?: string;
+      networkPassphrase?: string;
+    }) => void
+  ) => void;
+  stop: () => void;
+}
+
+export type FreighterWatchChangesConstructor = new (
+  intervalMs?: number
+) => FreighterWatchChangesInstance;
+
+export interface WalletChangeSubscriptionOptions {
+  intervalMs?: number;
+}
 
 export interface StellarKeeperAuthorizationData {
   keeper: string;
@@ -52,7 +73,14 @@ export type FreighterShim = {
   signAuthEntry?: (preimageXdr: string, opts?: any) => Promise<{ signedAuthEntry: string; error?: string }>;
   signBlob?: (blob: string, opts?: any) => Promise<string>;
   getNetwork?: () => Promise<unknown>;
+  getNetworkDetails?: () => Promise<{
+    network?: string;
+    networkUrl?: string;
+    networkPassphrase?: string;
+    sorobanRpcUrl?: string;
+  }>;
   listen?: (callback: (event: StellarWalletChangeEvent) => void) => unknown;
+  WatchWalletChanges?: FreighterWatchChangesConstructor;
 };
 
 let _freighter: any = null;
@@ -125,7 +153,13 @@ const loadFreighter = async (): Promise<FreighterShim> => {
       signAuthEntry: mod.signAuthEntry,
       signBlob: typeof mod?.signBlob === "function" ? mod.signBlob : undefined,
       getNetwork: typeof mod?.getNetwork === "function" ? mod.getNetwork : undefined,
+      getNetworkDetails:
+        typeof mod?.getNetworkDetails === "function" ? mod.getNetworkDetails : undefined,
       listen: typeof mod?.listen === "function" ? mod.listen : undefined,
+      WatchWalletChanges:
+        typeof mod?.WatchWalletChanges === "function"
+          ? (mod.WatchWalletChanges as FreighterWatchChangesConstructor)
+          : undefined,
     };
   } catch {
     // Package not installed – graceful fallback stubs
@@ -649,17 +683,30 @@ const inMemoryMockStorage: Record<string, string> = {};
 // always detected even without native event support.
 // ---------------------------------------------------------------------------
 
+const DEFAULT_WALLET_POLL_INTERVAL_MS = 2000;
+
 let activeNetwork = "";
 
 const getActiveNetwork = (): string => activeNetwork;
 
 const getNetworkValue = async (freighter: FreighterShim): Promise<string> => {
-  if (typeof freighter.getNetwork !== "function") return "";
-  try {
-    return normalizeNetworkValue(await freighter.getNetwork());
-  } catch {
-    return "";
+  if (typeof freighter.getNetwork === "function") {
+    try {
+      const value = normalizeNetworkValue(await freighter.getNetwork());
+      if (value) return value;
+    } catch {
+      // fall through to getNetworkDetails
+    }
   }
+  if (typeof freighter.getNetworkDetails === "function") {
+    try {
+      const details = await freighter.getNetworkDetails();
+      return normalizeNetworkValue(details?.network);
+    } catch {
+      return "";
+    }
+  }
+  return "";
 };
 
 /**
@@ -672,6 +719,23 @@ const getNetwork = async (): Promise<string> => {
     activeNetwork = network;
   }
   return network || activeNetwork;
+};
+
+const getInjectedWatchWalletChanges = (): FreighterWatchChangesConstructor | null => {
+  if (typeof window === "undefined") return null;
+  const injected = window.freighterApi || window.freighter;
+  if (injected && typeof injected.WatchWalletChanges === "function") {
+    return injected.WatchWalletChanges;
+  }
+  return null;
+};
+
+const loadWatchWalletChanges = async (): Promise<FreighterWatchChangesConstructor | null> => {
+  const freighter = await loadFreighter();
+  if (typeof freighter.WatchWalletChanges === "function") {
+    return freighter.WatchWalletChanges;
+  }
+  return getInjectedWatchWalletChanges();
 };
 
 const getInjectedListen = (): ((callback: (event: StellarWalletChangeEvent) => void) => unknown) | null => {
@@ -691,97 +755,237 @@ const loadListen = async (): Promise<((callback: (event: StellarWalletChangeEven
   return getInjectedListen();
 };
 
-const startPollingWatcher = (listener: StellarWalletChangeListener): (() => void) => {
-  if (typeof window === "undefined" || typeof window.setInterval !== "function") {
-    return () => {};
+const persistFreighterAccount = (account: string): void => {
+  if (typeof window === "undefined" || activeWalletType !== "freighter") return;
+  try {
+    window.localStorage?.setItem("spoovault_account", account);
+  } catch {
+    // ignore storage errors
   }
-
-  let lastAccount = activeAccount ?? "";
-  let lastNetwork = activeNetwork;
-
-  const tick = async () => {
-    try {
-      const freighter = await loadFreighter();
-      const [account, network] = await Promise.all([
-        freighter.getAddress(),
-        getNetworkValue(freighter),
-      ]);
-      const next: StellarWalletChangeEvent = {};
-      if (account && account !== lastAccount) {
-        lastAccount = account;
-        activeAccount = account;
-        next.account = account;
-      }
-      if (network && network !== lastNetwork) {
-        lastNetwork = network;
-        activeNetwork = network;
-        next.network = network;
-      }
-      if (next.account || next.network) {
-        listener(next);
-      }
-    } catch {
-      // ignore transient polling failures
-    }
-  };
-
-  void tick();
-  const interval = window.setInterval(tick, 2000);
-  return () => window.clearInterval(interval);
 };
 
 /**
- * Subscribe to Freighter account/network changes. Prefers the extension's
- * native `listen` subscription; otherwise falls back to polling. Returns an
- * unsubscribe function that should be invoked on cleanup.
+ * Real-time Freighter account & network change watcher compatible with both
+ * `@stellar/freighter-api` v2.0.0 (polling + focus/visibility re-checks) and
+ * newer releases / extension shims exposing `WatchWalletChanges` or `listen`.
+ */
+export class FreighterWalletWatcher {
+  private readonly intervalMs: number;
+  private active = false;
+  private inFlight = false;
+  private lastAccount = "";
+  private lastNetwork = "";
+  private listener: StellarWalletChangeListener | null = null;
+  private stopUnderlying: (() => void) | null = null;
+
+  constructor(intervalMs = DEFAULT_WALLET_POLL_INTERVAL_MS) {
+    this.intervalMs = Math.max(250, intervalMs);
+  }
+
+  public watch(listener: StellarWalletChangeListener): StellarUnsubscribe {
+    this.stop();
+    this.active = true;
+    this.listener = listener;
+    this.lastAccount = activeAccount ?? "";
+    this.lastNetwork = activeNetwork;
+
+    const emitNormalized = (raw: {
+      account?: string;
+      address?: string;
+      publicKey?: string;
+      network?: string;
+      networkPassphrase?: string;
+    }) => {
+      if (!this.active || !this.listener) return;
+      if (activeWalletType !== "freighter") return;
+
+      const resolvedAccount = normalizeAddressValue(
+        raw?.account ?? raw?.address ?? raw?.publicKey ?? ""
+      );
+      const resolvedNetwork = normalizeNetworkValue(raw?.network ?? "");
+      const next: StellarWalletChangeEvent = {};
+
+      if (resolvedAccount) {
+        this.lastAccount = resolvedAccount;
+        activeAccount = resolvedAccount;
+        persistFreighterAccount(resolvedAccount);
+        next.account = resolvedAccount;
+      }
+      if (resolvedNetwork) {
+        this.lastNetwork = resolvedNetwork;
+        activeNetwork = resolvedNetwork;
+        next.network = resolvedNetwork;
+      }
+      if (typeof raw?.networkPassphrase === "string" && raw.networkPassphrase) {
+        next.networkPassphrase = raw.networkPassphrase;
+      }
+
+      if (next.account || next.network) {
+        this.listener(next);
+      }
+    };
+
+    void (async () => {
+      try {
+        // 1. Prefer native WatchWalletChanges if exposed by @stellar/freighter-api or extension
+        const WatchCtor = await loadWatchWalletChanges();
+        if (!this.active) return;
+        if (WatchCtor) {
+          const watcher = new WatchCtor(this.intervalMs);
+          watcher.watch((changes) => {
+            if (!this.active) return;
+            const resolvedAccount = normalizeAddressValue(
+              changes?.address ?? changes?.publicKey ?? ""
+            );
+            const resolvedNetwork = normalizeNetworkValue(changes?.network ?? "");
+            const delta: {
+              account?: string;
+              network?: string;
+              networkPassphrase?: string;
+            } = {};
+            if (resolvedAccount && resolvedAccount !== this.lastAccount) {
+              delta.account = resolvedAccount;
+            }
+            if (resolvedNetwork && resolvedNetwork !== this.lastNetwork) {
+              delta.network = resolvedNetwork;
+            }
+            if (delta.account || delta.network) {
+              if (changes?.networkPassphrase) {
+                delta.networkPassphrase = changes.networkPassphrase;
+              }
+              emitNormalized(delta);
+            }
+          });
+          this.stopUnderlying = () => watcher.stop();
+          return;
+        }
+
+        // 2. Next prefer native listen() if exposed
+        const listenFn = await loadListen();
+        if (!this.active) return;
+        if (listenFn) {
+          const ret = listenFn((event) => emitNormalized(event)) as unknown;
+          this.stopUnderlying = typeof ret === "function" ? (ret as () => void) : () => {};
+          return;
+        }
+
+        // 3. Fallback to real-time polling + window focus/visibility checks (@stellar/freighter-api v2)
+        this.startPolling();
+      } catch {
+        if (this.active) {
+          this.startPolling();
+        }
+      }
+    })();
+
+    return () => this.stop();
+  }
+
+  public async checkNow(): Promise<StellarWalletChangeEvent | null> {
+    if (!this.active || this.inFlight) return null;
+    if (activeWalletType !== "freighter") return null;
+
+    this.inFlight = true;
+    try {
+      const freighter = await loadFreighter();
+      if (!this.active) return null;
+
+      if (typeof freighter.isConnected === "function") {
+        const connected = await freighter.isConnected().catch(() => false);
+        if (!connected || !this.active) return null;
+      }
+
+      const [account, network] = await Promise.all([
+        typeof freighter.getAddress === "function"
+          ? freighter.getAddress().catch(() => "")
+          : Promise.resolve(""),
+        getNetworkValue(freighter),
+      ]);
+
+      if (!this.active) return null;
+
+      const normalizedAccount = normalizeAddressValue(account);
+      const normalizedNetwork = normalizeNetworkValue(network);
+      const next: StellarWalletChangeEvent = {};
+
+      if (normalizedAccount && normalizedAccount !== this.lastAccount) {
+        this.lastAccount = normalizedAccount;
+        activeAccount = normalizedAccount;
+        persistFreighterAccount(normalizedAccount);
+        next.account = normalizedAccount;
+      }
+      if (normalizedNetwork && normalizedNetwork !== this.lastNetwork) {
+        this.lastNetwork = normalizedNetwork;
+        activeNetwork = normalizedNetwork;
+        next.network = normalizedNetwork;
+      }
+
+      if (next.account || next.network) {
+        this.listener?.(next);
+        return next;
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      this.inFlight = false;
+    }
+  }
+
+  public stop(): void {
+    this.active = false;
+    this.listener = null;
+    if (this.stopUnderlying) {
+      const cleanup = this.stopUnderlying;
+      this.stopUnderlying = null;
+      cleanup();
+    }
+  }
+
+  private startPolling(): void {
+    if (typeof window === "undefined" || typeof window.setInterval !== "function") {
+      return;
+    }
+
+    const runCheck = () => {
+      void this.checkNow();
+    };
+
+    const handleVisibilityChange = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "visible") {
+        runCheck();
+      }
+    };
+
+    runCheck();
+    const interval = window.setInterval(runCheck, this.intervalMs);
+    window.addEventListener?.("focus", runCheck);
+    if (typeof document !== "undefined") {
+      document.addEventListener?.("visibilitychange", handleVisibilityChange);
+    }
+
+    this.stopUnderlying = () => {
+      window.clearInterval(interval);
+      window.removeEventListener?.("focus", runCheck);
+      if (typeof document !== "undefined") {
+        document.removeEventListener?.("visibilitychange", handleVisibilityChange);
+      }
+    };
+  }
+}
+
+/**
+ * Subscribe to Freighter account/network changes. Prefers native
+ * `WatchWalletChanges` or `listen` when available; otherwise uses real-time
+ * polling with focus/visibility re-checks via `@stellar/freighter-api`.
+ * Returns an unsubscribe function that should be invoked on cleanup.
  */
 export const subscribeToWalletChanges = (
-  listener: StellarWalletChangeListener
+  listener: StellarWalletChangeListener,
+  options?: WalletChangeSubscriptionOptions
 ): StellarUnsubscribe => {
-  let active = true;
-  let stopNative: (() => void) | null = null;
-  let stopPolling: (() => void) | null = null;
-
-  const handleEvent = (event: StellarWalletChangeEvent) => {
-    if (!active) return;
-    if (event && typeof event.account === "string" && event.account) {
-      activeAccount = event.account;
-    }
-    if (event && typeof event.network === "string" && event.network) {
-      activeNetwork = event.network;
-    }
-    listener({
-      ...(event && typeof event.account === "string" && event.account
-        ? { account: event.account }
-        : {}),
-      ...(event && typeof event.network === "string" && event.network
-        ? { network: event.network }
-        : {}),
-    });
-  };
-
-  void (async () => {
-    try {
-      const listenFn = await loadListen();
-      if (!active) return;
-      if (listenFn) {
-        const ret = listenFn(handleEvent) as unknown;
-        stopNative = typeof ret === "function" ? (ret as () => void) : () => {};
-      } else {
-        stopPolling = startPollingWatcher(handleEvent);
-      }
-    } catch {
-      if (active) {
-        stopPolling = startPollingWatcher(handleEvent);
-      }
-    }
-  })();
-
-  return () => {
-    active = false;
-    if (stopNative) stopNative();
-    if (stopPolling) stopPolling();
-  };
+  const watcher = new FreighterWalletWatcher(options?.intervalMs);
+  return watcher.watch(listener);
 };
 
 const getMockStorage = <T,>(key: string, defaults: T): T => {
@@ -2200,9 +2404,11 @@ declare global {
   interface Window {
     freighterApi?: {
       listen?: (callback: (event: StellarWalletChangeEvent) => void, opts?: { network?: string }) => unknown;
+      WatchWalletChanges?: FreighterWatchChangesConstructor;
     };
     freighter?: {
       listen?: (callback: (event: StellarWalletChangeEvent) => void, opts?: { network?: string }) => unknown;
+      WatchWalletChanges?: FreighterWatchChangesConstructor;
     };
   }
 }
