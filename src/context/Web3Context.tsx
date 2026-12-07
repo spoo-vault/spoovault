@@ -5,6 +5,11 @@ import {
   stellarService,
   type StellarWalletChangeEvent,
 } from "../services/stellar.service";
+import {
+  validateStellarAccount,
+  type AccountInvalidationReason,
+  type AccountValidationResult,
+} from "../services/stellarAccountValidation.service";
 import { sorobanEventIndexer } from "../services/sorobanEventIndexer.service";
 import { blsKeyringService } from "../services/blsKeyring.service";
 import type { BLSKeyPair, BLSSignatureShare, BLSAggregatedApprovalPayload } from "../types/bls";
@@ -44,6 +49,12 @@ interface Web3ContextType {
   ecosystem: "stellar";
   setEcosystem: (eco: "stellar") => void;
   stellarNetwork: string | null;
+  accountInvalidation: AccountInvalidationReason | null;
+  clearAccountInvalidation: () => void;
+  validateConnectedAccount: (
+    publicKey?: string,
+    network?: string | null
+  ) => Promise<AccountValidationResult | null>;
   blsKeyPair: BLSKeyPair | null;
   generateBLSKey: () => Promise<BLSKeyPair>;
   registerBLSKeyForVault: (vaultId: number) => Promise<void>;
@@ -68,6 +79,8 @@ export const Web3Provider = ({ children }: { children: ReactNode }) => {
   const [isConnectModalOpen, setIsConnectModalOpen] = useState(false);
   const [walletType, setWalletType] = useState<"freighter" | "demo" | "albedo" | null>(null);
   const [stellarNetwork, setStellarNetwork] = useState<string | null>("TESTNET");
+  const [accountInvalidation, setAccountInvalidation] =
+    useState<AccountInvalidationReason | null>(null);
   const [blsKeyPair, setBlsKeyPair] = useState<BLSKeyPair | null>(null);
 
   const autoConnectAttemptRef = useRef(0);
@@ -86,6 +99,54 @@ export const Web3Provider = ({ children }: { children: ReactNode }) => {
     autoConnectSuppressedRef.current = false;
     clearAutoConnectTimer();
   }, [clearAutoConnectTimer]);
+
+  const clearAccountInvalidation = useCallback(() => {
+    setAccountInvalidation(null);
+  }, []);
+
+  const handleAccountInvalidation = useCallback(
+    (reason: AccountInvalidationReason) => {
+      autoConnectSuppressedRef.current = true;
+      clearAutoConnectTimer();
+
+      stellarService.clear();
+      sorobanEventIndexer.stop();
+      contractService.clear();
+      setAccount(null);
+      setWalletType(null);
+      setBlsKeyPair(null);
+      setAccountInvalidation(reason);
+
+      toast.error(reason.title);
+    },
+    [clearAutoConnectTimer]
+  );
+
+  const validateConnectedAccount = useCallback(
+    async (
+      targetPublicKey?: string,
+      targetNetwork?: string | null
+    ): Promise<AccountValidationResult | null> => {
+      const keyToCheck = targetPublicKey ?? account;
+      if (!keyToCheck) return null;
+
+      const result = await validateStellarAccount(keyToCheck, {
+        network: targetNetwork ?? stellarNetwork,
+      });
+
+      if (result.status === "invalid") {
+        handleAccountInvalidation(result.reason);
+      } else if (result.status === "unknown") {
+        console.warn(
+          `Stellar account validation inconclusive for ${keyToCheck}:`,
+          result.error
+        );
+      }
+
+      return result;
+    },
+    [account, stellarNetwork, handleAccountInvalidation]
+  );
 
   const ecosystem = "stellar" as const;
 
@@ -124,8 +185,22 @@ export const Web3Provider = ({ children }: { children: ReactNode }) => {
     try {
       const address = await stellarService.initialize();
       if (address) {
-        setAccount(address);
         const network = await stellarService.getNetwork().catch(() => null);
+        const validation = await validateStellarAccount(address, {
+          network: network ?? EXPECTED_STELLAR_NETWORK,
+        });
+        if (validation.status === "invalid") {
+          handleAccountInvalidation(validation.reason);
+          return;
+        }
+        if (validation.status === "unknown") {
+          console.warn(
+            `Stellar account validation inconclusive during session restore (${address}):`,
+            validation.error
+          );
+        }
+        setAccountInvalidation(null);
+        setAccount(address);
         if (network) {
           setStellarNetwork(network);
           validateStellarNetwork(network);
@@ -134,7 +209,7 @@ export const Web3Provider = ({ children }: { children: ReactNode }) => {
     } catch (err) {
       console.warn("Passive Stellar connection check failed:", err);
     }
-  }, [validateStellarNetwork]);
+  }, [validateStellarNetwork, handleAccountInvalidation, isTestEnv]);
 
   const attemptAutoConnect = useCallback(() => {
     if (autoConnectSuppressedRef.current) return;
@@ -203,9 +278,27 @@ export const Web3Provider = ({ children }: { children: ReactNode }) => {
     const handleWalletChange = (event: StellarWalletChangeEvent) => {
       if (cancelled) return;
       if (event.account) {
-        setAccount(event.account);
-        toast.success(
-          `Freighter active: ${event.account.slice(0, 6)}...${event.account.slice(-4)}`
+        const nextAccount = event.account;
+        const targetNetwork = event.network ?? EXPECTED_STELLAR_NETWORK;
+        void validateStellarAccount(nextAccount, { network: targetNetwork }).then(
+          (validation) => {
+            if (cancelled) return;
+            if (validation.status === "invalid") {
+              handleAccountInvalidation(validation.reason);
+              return;
+            }
+            if (validation.status === "unknown") {
+              console.warn(
+                `Stellar account validation inconclusive on wallet change (${nextAccount}):`,
+                validation.error
+              );
+            }
+            setAccountInvalidation(null);
+            setAccount(nextAccount);
+            toast.success(
+              `Freighter active: ${nextAccount.slice(0, 6)}...${nextAccount.slice(-4)}`
+            );
+          }
         );
       }
       if (event.network) {
@@ -229,13 +322,14 @@ export const Web3Provider = ({ children }: { children: ReactNode }) => {
       cancelled = true;
       unsubscribe();
     };
-  }, [validateStellarNetwork]);
+  }, [validateStellarNetwork, handleAccountInvalidation]);
 
   const openConnectModal = useCallback(() => setIsConnectModalOpen(true), []);
   const closeConnectModal = useCallback(() => setIsConnectModalOpen(false), []);
 
   const connectDemo = async (secretKey?: string) => {
     resetAutoConnectGuard();
+    setAccountInvalidation(null);
     setIsConnecting(true);
     try {
       const address = await stellarService.connectDemoWallet(secretKey);
@@ -255,6 +349,7 @@ export const Web3Provider = ({ children }: { children: ReactNode }) => {
 
   const connectAlbedo = async () => {
     resetAutoConnectGuard();
+    setAccountInvalidation(null);
     setIsConnecting(true);
     try {
       const address = await stellarService.connectAlbedoWallet();
@@ -302,6 +397,16 @@ export const Web3Provider = ({ children }: { children: ReactNode }) => {
       }
 
       const address = await stellarService.connectWallet();
+      const network = await stellarService.getNetwork().catch(() => "TESTNET");
+      const validation = await validateStellarAccount(address, {
+        network: network ?? EXPECTED_STELLAR_NETWORK,
+      });
+      if (validation.status === "invalid") {
+        handleAccountInvalidation(validation.reason);
+        return;
+      }
+
+      setAccountInvalidation(null);
       setAccount(address);
       setWalletType("freighter");
 
@@ -313,7 +418,6 @@ export const Web3Provider = ({ children }: { children: ReactNode }) => {
         relayUrl
       );
 
-      const network = await stellarService.getNetwork().catch(() => "TESTNET");
       if (network) {
         setStellarNetwork(network);
         validateStellarNetwork(network);
@@ -438,6 +542,9 @@ export const Web3Provider = ({ children }: { children: ReactNode }) => {
     ecosystem,
     setEcosystem,
     stellarNetwork,
+    accountInvalidation,
+    clearAccountInvalidation,
+    validateConnectedAccount,
     blsKeyPair,
     generateBLSKey,
     registerBLSKeyForVault,
