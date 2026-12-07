@@ -12,6 +12,11 @@
  * - WebSocket gateway integration for real-time frontend updates
  */
 
+import {
+  sorobanRpcPool,
+  type StellarRpcPool,
+} from "./stellarRpcPool.service";
+
 export const SOROBAN_EVENT_TOPICS = ["VaultCreated", "GuardianAdded", "AccessRequested"] as const;
 export type SorobanEventTopic = (typeof SOROBAN_EVENT_TOPICS)[number];
 
@@ -32,6 +37,8 @@ export interface IndexerConfig {
   initialBackoffMs: number;
   maxBackoffMs: number;
   batchSize: number;
+  /** Optional RPC failover pool; when set (or when rpcUrl is omitted in start()), polling uses automatic provider failover. */
+  rpcPool?: StellarRpcPool;
 }
 
 export interface IndexerStats {
@@ -391,16 +398,25 @@ export class SorobanEventIndexer {
         },
       };
       
-      const response = await fetch(this.rpcUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id: 1,
-          method: "getEvents",
-          params
-        })
+      const requestBody = JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "getEvents",
+        params,
       });
+
+      const activePool = this.config.rpcPool ?? (!this.rpcUrl ? sorobanRpcPool : undefined);
+      const response = activePool
+        ? await activePool.fetch({
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: requestBody,
+          })
+        : await fetch(this.rpcUrl, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: requestBody,
+          });
       
       if (!response.ok) {
         throw new Error(`Soroban RPC ${response.status}`);

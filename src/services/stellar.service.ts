@@ -4,6 +4,11 @@
 // import { isConnected, getAddress } from "@stellar/freighter-api";
 // import { rpc } from "@stellar/stellar-sdk";
 
+import {
+  sorobanRpcPool,
+  horizonRpcPool,
+} from "./stellarRpcPool.service";
+
 // ---------------------------------------------------------------------------
 // Freighter wallet-change subscription types
 // ---------------------------------------------------------------------------
@@ -196,12 +201,16 @@ export interface StellarPendingApprovalData {
 }
 
 let activeAccount: string | null = null;
-const sorobanRpcUrl = "https://soroban-testnet.stellar.org";
 let contractId = "";
 
 export const getRpcUrl = (): string => {
   const url = import.meta.env.VITE_STELLAR_RPC_URL as string | undefined;
-  return url || sorobanRpcUrl;
+  return url || sorobanRpcPool.getActiveEndpoint().url;
+};
+
+export const getHorizonUrl = (): string => {
+  const url = import.meta.env.VITE_STELLAR_HORIZON_URL as string | undefined;
+  return url || horizonRpcPool.getActiveEndpoint().url;
 };
 
 export const getContractId = (): string => {
@@ -858,7 +867,6 @@ const executeSorobanQuery = async (
   contractAddressOverride?: string
 ): Promise<any> => {
   const sdk = await loadStellarSdk();
-  const server = new sdk.rpc.Server(sorobanRpcUrl);
   const contractAddress = contractAddressOverride || getContractId();
   
   const sourceAddress = activeAccount || "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
@@ -885,7 +893,10 @@ const executeSorobanQuery = async (
     .setTimeout(30)
     .build();
     
-  const simulation = await server.simulateTransaction(tx);
+  const simulation = await sorobanRpcPool.executeWithFailover(async (endpoint) => {
+    const server = new sdk.rpc.Server(endpoint.url);
+    return server.simulateTransaction(tx);
+  });
   if (sdk.rpc.Api.isSimulationError(simulation)) {
     throw new Error(`Simulation failed: ${simulation.error}`);
   }
@@ -907,11 +918,14 @@ const executeSorobanCall = async (
   if (!activeAccount) throw new Error("Wallet not connected");
   
   const sdk = await loadStellarSdk();
-  const server = new sdk.rpc.Server(sorobanRpcUrl);
   const contractAddress = contractAddressOverride || getContractId();
+  const accountAddress = activeAccount;
   
-  // 1. Fetch source account
-  const sourceAccount = await server.getAccount(activeAccount);
+  // 1. Fetch source account (with automatic RPC failover)
+  const sourceAccount = await sorobanRpcPool.executeWithFailover(async (endpoint) => {
+    const server = new sdk.rpc.Server(endpoint.url);
+    return server.getAccount(accountAddress);
+  });
   
   // 2. Convert arguments
   const scArgs = args.map(arg => {
@@ -944,8 +958,11 @@ const executeSorobanCall = async (
     .setTimeout(60)
     .build();
     
-  // 4. Simulate transaction
-  const simulation = await server.simulateTransaction(tx);
+  // 4. Simulate transaction (with automatic RPC failover)
+  const simulation = await sorobanRpcPool.executeWithFailover(async (endpoint) => {
+    const server = new sdk.rpc.Server(endpoint.url);
+    return server.simulateTransaction(tx);
+  });
   if (sdk.rpc.Api.isSimulationError(simulation)) {
     throw new Error(`Simulation failed: ${simulation.error}`);
   }
@@ -959,7 +976,10 @@ const executeSorobanCall = async (
           const entry = result.auth[i];
           if (typeof sdk.authorizeEntry === "function") {
             try {
-              const latestLedger = await server.getLatestLedger();
+              const latestLedger = await sorobanRpcPool.executeWithFailover(async (endpoint) => {
+                const server = new sdk.rpc.Server(endpoint.url);
+                return server.getLatestLedger();
+              });
               const validUntil = latestLedger.sequence + 120;
               result.auth[i] = await sdk.authorizeEntry(entry, demoKeypair, validUntil, sdk.Networks.TESTNET);
             } catch (err) {
@@ -1014,17 +1034,23 @@ const executeSorobanCall = async (
     throw new Error("Transaction signing rejected or failed");
   }
   
-  // 8. Submit the transaction
+  // 8. Submit the transaction (with automatic RPC failover so signed XDR is never lost)
   const signedTx = sdk.TransactionBuilder.fromXDR(signedXdr, sdk.Networks.TESTNET);
-  const response = await server.sendTransaction(signedTx);
+  const response = await sorobanRpcPool.executeWithFailover(async (endpoint) => {
+    const server = new sdk.rpc.Server(endpoint.url);
+    return server.sendTransaction(signedTx);
+  });
   if (response.status === "ERROR") {
     throw new Error(`Transaction submission failed: ${JSON.stringify(response.errorResult)}`);
   }
   
-  // 9. Poll for status
+  // 9. Poll for status (with automatic RPC failover)
   let pollAttempts = 0;
   while (pollAttempts < 30) {
-    const txStatus = await server.getTransaction(response.hash);
+    const txStatus = await sorobanRpcPool.executeWithFailover(async (endpoint) => {
+      const server = new sdk.rpc.Server(endpoint.url);
+      return server.getTransaction(response.hash);
+    });
     if (txStatus.status === "SUCCESS") {
       if (simulation.results && simulation.results.length > 0 && simulation.results[0].retval) {
         return sdk.scValToNative(simulation.results[0].retval);
@@ -2147,6 +2173,9 @@ export const stellarService = {
   getActiveNetwork,
   getNetwork,
   getRpcUrl,
+  getHorizonUrl,
+  sorobanRpcPool,
+  horizonRpcPool,
   getContractId,
   subscribeToWalletChanges,
   createVault,

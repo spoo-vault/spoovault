@@ -1,3 +1,8 @@
+import {
+  sorobanRpcPool,
+  type StellarRpcPool,
+} from "./stellarRpcPool.service";
+
 export interface SorobanEvent {
   type: string;
   ledger: number;
@@ -16,6 +21,7 @@ class SorobanEventWatcher {
   private isRunning = false;
   private intervalId: number | null = null;
   private rpcUrl: string = "";
+  private rpcPool: StellarRpcPool | null = null;
   private contractId: string = "";
   private lastCursor: string | undefined = undefined;
   private listeners: Record<string, SorobanEventHandler[]> = {};
@@ -26,17 +32,25 @@ class SorobanEventWatcher {
   constructor() {}
 
   /**
-   * Start watching for events from a specific contract
+   * Start watching for events from a specific contract.
+   * When `rpcUrl` is empty or `rpcPool` is provided, requests automatically
+   * fail over across the Soroban RPC provider pool.
    */
-  public start(rpcUrl: string, contractId: string) {
+  public start(rpcUrl: string, contractId: string, rpcPool?: StellarRpcPool) {
+    const resolvedPool = rpcPool ?? (!rpcUrl ? sorobanRpcPool : null);
     if (this.isRunning) {
-      if (this.rpcUrl === rpcUrl && this.contractId === contractId) {
+      if (
+        this.rpcUrl === rpcUrl &&
+        this.contractId === contractId &&
+        this.rpcPool === resolvedPool
+      ) {
         return; // Already running for this contract
       }
       this.stop(); // Stop previous if contract changed
     }
 
     this.rpcUrl = rpcUrl;
+    this.rpcPool = resolvedPool;
     this.contractId = contractId;
     this.isRunning = true;
 
@@ -94,7 +108,7 @@ class SorobanEventWatcher {
   }
 
   private async fetchEvents() {
-    if (!this.rpcUrl || !this.contractId) return;
+    if ((!this.rpcUrl && !this.rpcPool) || !this.contractId) return;
 
     // Build JSON-RPC payload
     // Fetch all contract events and filter them locally for simplicity.
@@ -118,11 +132,15 @@ class SorobanEventWatcher {
 
     if (payload.params.startLedger === 0) return;
 
-    const response = await fetch(this.rpcUrl, {
+    const requestInit: RequestInit = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
-    });
+    };
+
+    const response = this.rpcPool
+      ? await this.rpcPool.fetch(requestInit)
+      : await fetch(this.rpcUrl, requestInit);
 
     if (!response.ok) {
       throw new Error(`RPC error: ${response.statusText}`);
@@ -149,7 +167,7 @@ class SorobanEventWatcher {
 
   private async getLatestLedger(): Promise<number> {
     try {
-      const response = await fetch(this.rpcUrl, {
+      const requestInit: RequestInit = {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -157,7 +175,10 @@ class SorobanEventWatcher {
           id: 1,
           method: "getLatestLedger",
         }),
-      });
+      };
+      const response = this.rpcPool
+        ? await this.rpcPool.fetch(requestInit)
+        : await fetch(this.rpcUrl, requestInit);
       const data = await response.json();
       return data.result?.sequence || 0;
     } catch (e) {

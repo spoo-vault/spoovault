@@ -4,6 +4,15 @@ interface ImportMetaEnv {
   readonly VITE_CONTRACT_ADDRESS?: string;
   readonly VITE_STELLAR_CONTRACT_ADDRESS?: string;
   readonly VITE_STELLAR_RPC_URL?: string;
+  readonly VITE_STELLAR_SOROBAN_RPC_URL?: string;
+  readonly VITE_STELLAR_SOROBAN_FALLBACK_URLS?: string;
+  readonly VITE_STELLAR_HORIZON_URL?: string;
+  readonly VITE_STELLAR_HORIZON_FALLBACK_URLS?: string;
+  readonly VITE_BLOCKDAEMON_SOROBAN_RPC_URL?: string;
+  readonly VITE_BLOCKDAEMON_HORIZON_URL?: string;
+  readonly VITE_BLOCKDAEMON_API_KEY?: string;
+  readonly VITE_QUICKNODE_SOROBAN_RPC_URL?: string;
+  readonly VITE_QUICKNODE_HORIZON_URL?: string;
   readonly VITE_PINATA_API_KEY?: string;
   readonly VITE_PINATA_API_SECRET?: string;
   readonly VITE_PINATA_JWT?: string;
