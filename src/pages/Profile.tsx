@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Card, CardBody, CardHeader, Button, Input, Chip } from "@heroui/react";
+import { Card, CardBody, CardHeader, Button, Input, Chip, Switch } from "@heroui/react";
 import {
   FiUser,
   FiSliders,
@@ -20,6 +20,12 @@ import {
   GuardianInviteData,
 } from "../services/contract.service";
 import { clientKeyringService } from "../services/clientKeyring.service";
+import {
+  isHapticsEnabled,
+  isHapticsSupported,
+  setHapticsEnabled,
+  triggerHaptic,
+} from "../utils/haptics";
 
 
 interface InviteVaultContext {
@@ -36,6 +42,10 @@ const Profile = () => {
   } = useWeb3();
   const [nickname, setNickname] = useState("");
   const [theme, setTheme] = useState<"ember" | "midnight">("ember");
+  const [hapticsEnabled, setHapticsEnabledState] = useState<boolean>(() =>
+    isHapticsEnabled()
+  );
+  const hapticsSupported = isHapticsSupported();
   const [pendingInvites, setPendingInvites] = useState<GuardianInviteData[]>(
     []
   );
@@ -168,6 +178,14 @@ const Profile = () => {
     }
   };
 
+  const handleToggleHaptics = (enabled: boolean) => {
+    setHapticsEnabledState(enabled);
+    setHapticsEnabled(enabled);
+    if (enabled) {
+      triggerHaptic("passcodeTap");
+    }
+  };
+
   const handleSave = () => {
     const trimmedNickname = nickname.trim();
     try {
@@ -175,9 +193,10 @@ const Profile = () => {
         "spoovault-profile",
         JSON.stringify({ nickname: trimmedNickname, theme })
       );
+      setHapticsEnabled(hapticsEnabled);
       window.dispatchEvent(
         new CustomEvent("spoovault-profile-updated", {
-          detail: { nickname: trimmedNickname, theme },
+          detail: { nickname: trimmedNickname, theme, hapticsEnabled },
         })
       );
       toast.success("Profile updated");
@@ -196,9 +215,11 @@ const Profile = () => {
     setAcceptingVaultId(vaultId);
     try {
       await contractService.acceptGuardianInvite(vaultId);
+      triggerHaptic("signSuccess");
       toast.success(`Guardian invite accepted for Vault #${vaultId}`);
       await loadPendingInvites();
     } catch (error: any) {
+      triggerHaptic("error");
       toast.error(error.message || "Failed to accept guardian invite");
     } finally {
       setAcceptingVaultId(null);
@@ -230,6 +251,7 @@ const Profile = () => {
 
       toast("Registering encryption public key on Soroban...");
       await contractService.registerPublicKey(pubKey);
+      triggerHaptic("signSuccess");
       setIsRegisteredOnChain(true);
       toast.success("Encryption public key registered on Soroban!");
 
@@ -240,6 +262,7 @@ const Profile = () => {
       setPin("");
       setShowPinInput(false);
     } catch (error: any) {
+      triggerHaptic("error");
       toast.error(
         error.message || "Failed to generate/register encryption key"
       );
@@ -510,6 +533,34 @@ const Profile = () => {
                   <span>Midnight</span>
                 </span>
               </Button>
+            </div>
+            <div className="pt-3 border-t border-gray-800/80 space-y-2">
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-sm font-medium text-gray-100">
+                    Haptic Feedback
+                  </p>
+                  <p className="text-xs text-gray-400">
+                    Subtle vibration on mobile transaction signing and passcode entry
+                  </p>
+                </div>
+                <Switch
+                  size="sm"
+                  color="primary"
+                  aria-label="Haptic Feedback"
+                  data-testid="haptic-feedback-toggle"
+                  isSelected={hapticsEnabled}
+                  onValueChange={handleToggleHaptics}
+                />
+              </div>
+              {!hapticsSupported && (
+                <p
+                  className="text-xs text-gray-500"
+                  data-testid="haptics-unsupported-note"
+                >
+                  Vibration API is not supported on this device or browser.
+                </p>
+              )}
             </div>
             <p className="text-xs text-gray-500">
               Preferences are saved locally on this device.

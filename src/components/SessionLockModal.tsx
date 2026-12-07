@@ -8,6 +8,7 @@ import {
   Button,
   Input,
 } from "@heroui/react";
+import { triggerHaptic } from "../utils/haptics";
 
 interface SessionLockModalProps {
   open: boolean;
@@ -41,9 +42,11 @@ export function SessionLockModal({
     setError(null);
     try {
       await onUnlock(pin);
+      triggerHaptic("signSuccess");
       setPin("");
       setError(null);
     } catch (e) {
+      triggerHaptic("error");
       setError(
         e instanceof Error ? e.message : "Unlock failed. Please try again."
       );
@@ -85,7 +88,12 @@ export function SessionLockModal({
             label="PIN / Passkey"
             type="password"
             value={pin}
-            onValueChange={setPin}
+            onValueChange={(value) => {
+              if (value.length > pin.length) {
+                triggerHaptic("passcodeTap");
+              }
+              setPin(value);
+            }}
             onKeyDown={(e) => {
               if (e.key === "Enter") {
                 e.preventDefault();

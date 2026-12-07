@@ -16,6 +16,7 @@ import {
   writeVaultsCache,
 } from "./offline/offlineCache.service";
 import { enqueueAction } from "./offline/offlineQueue.service";
+import { triggerHaptic } from "../utils/haptics";
 
 export interface VaultData {
   id: number;
@@ -300,6 +301,7 @@ const waitForReceipt = async (tx: any) => {
       try {
         const mined = await activeProvider.waitForTransaction(tx.hash, 1, timeoutMs);
         if (mined) {
+          triggerHaptic("signSuccess");
           return mined;
         }
       } catch {
@@ -310,11 +312,13 @@ const waitForReceipt = async (tx: any) => {
 
   const receipt = await tx.wait(1, timeoutMs);
   if (!receipt) {
+    triggerHaptic("error");
     throw new Error(
       "Transaction confirmation timed out. Check your wallet, then refresh and retry."
     );
   }
 
+  triggerHaptic("signSuccess");
   return receipt;
 };
 
@@ -1558,12 +1562,18 @@ const signKeeperAuthorization = async (
     verifyingContract: getContractAddress(),
   };
 
-  return (signer as ethers.Signer).signTypedData(domain, KEEPER_AUTHORIZATION_EIP712_TYPES, {
-    vaultId,
-    keeper,
-    expiresAt,
-    nonce,
-  });
+  const signature = await (signer as ethers.Signer).signTypedData(
+    domain,
+    KEEPER_AUTHORIZATION_EIP712_TYPES,
+    {
+      vaultId,
+      keeper,
+      expiresAt,
+      nonce,
+    }
+  );
+  triggerHaptic("signSuccess");
+  return signature;
 };
 
 /**
@@ -1645,13 +1655,19 @@ const signGuardianDelegation = async (
     verifyingContract: getContractAddress(),
   };
 
-  return (signer as ethers.Signer).signTypedData(domain, GUARDIAN_DELEGATION_EIP712_TYPES, {
-    guardian,
-    delegate,
-    vaultId,
-    validUntil,
-    nonce,
-  });
+  const signature = await (signer as ethers.Signer).signTypedData(
+    domain,
+    GUARDIAN_DELEGATION_EIP712_TYPES,
+    {
+      guardian,
+      delegate,
+      vaultId,
+      validUntil,
+      nonce,
+    }
+  );
+  triggerHaptic("signSuccess");
+  return signature;
 };
 
 const approveAccessDelegated = async (
