@@ -1,0 +1,22 @@
+# cargo-mutants configuration for the Soroban smart contract crate.
+#
+# Focuses mutation testing on contract source paths while skipping non-contract
+# test harnesses and long-running property/pairing suites during per-mutant runs.
+
+exclude_globs = [
+    "src/test.rs",
+    "src/fuzz_test.rs",
+]
+
+# Skip proptest fuzz sequences (~400s in debug) and BN254 pairing micro-tests
+# so each mutated build verifies the deterministic contract test suite quickly.
+additional_cargo_test_args = [
+    "--",
+    "--skip",
+    "fuzz_test::",
+    "--skip",
+    "zk_verifier::tests::",
+]
+
+minimum_test_timeout = 60
+timeout_multiplier = 3.0
