@@ -2289,8 +2289,8 @@ mod fhe_aggregation {
         let req_id = client.request_access(&beneficiary, &doc_id);
 
         let mut guardians_list = Vec::new(&env);
-        guardians_list.push_back(g1);
-        guardians_list.push_back(g2);
+        guardians_list.push_back(g1.clone());
+        guardians_list.push_back(g2.clone());
 
         let agg_sig = create_mock_bls_signature(&env, 99);
         let agg_pk = create_mock_bls_pubkey(&env, 99);
@@ -2304,6 +2304,20 @@ mod fhe_aggregation {
         let req = client.get_access_request(&req_id).unwrap();
         assert_eq!(req.status, RequestStatus::Approved);
         assert!(client.has_access(&doc_id, &beneficiary));
+
+        // Verify all provided guardian shares were persisted (kills `i < encrypted_shares.len()` mutations)
+        env.as_contract(&client.address, || {
+            let s1: Option<String> = env
+                .storage()
+                .persistent()
+                .get(&DataKey::BShare(req_id, g1.clone()));
+            let s2: Option<String> = env
+                .storage()
+                .persistent()
+                .get(&DataKey::BShare(req_id, g2.clone()));
+            assert_eq!(s1, Some(String::from_str(&env, "share1")));
+            assert_eq!(s2, Some(String::from_str(&env, "share2")));
+        });
     }
 
     // -------------------------------------------------------------------------
@@ -2497,5 +2511,379 @@ mod fhe_aggregation {
 
         let request = client.get_access_request(&req_id).unwrap();
         assert_eq!(request.status, RequestStatus::Approved);
+    }
+
+    #[test]
+    fn test_threshold_signature_exact_expiration_ledger_succeeds() {
+        let env = Env::default();
+        let expiration_ledger = 500u32;
+        env.ledger().set_sequence_number(expiration_ledger);
+        let contract_id = env.register_contract(None, SpooVaultStellar);
+        let client = SpooVaultStellarClient::new(&env, &contract_id);
+
+        let message_bytes = b"ExactExpirationBoundary";
+        let message = Bytes::from_slice(&env, message_bytes);
+        let (sigs, pks) =
+            build_ed25519_threshold_batch(&env, &[1, 2], message_bytes, 777, expiration_ledger);
+
+        // Inclusive boundary: current_ledger == expiration_ledger must still succeed
+        // (kills `current_ledger > expiration_ledger` -> `>=` mutation).
+        assert!(client.verify_threshold_signatures(
+            &message,
+            &sigs,
+            &pks,
+            &2,
+            &777,
+            &expiration_ledger,
+        ));
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_threshold_signature_zero_threshold_reverts() {
+        let env = Env::default();
+        env.ledger().set_sequence_number(100);
+        let contract_id = env.register_contract(None, SpooVaultStellar);
+        let client = SpooVaultStellarClient::new(&env, &contract_id);
+
+        let message_bytes = b"ZeroThresholdCheck";
+        let message = Bytes::from_slice(&env, message_bytes);
+        let (sigs, pks) = build_ed25519_threshold_batch(&env, &[1], message_bytes, 778, 500);
+
+        client.verify_threshold_signatures(&message, &sigs, &pks, &0, &778, &500);
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_threshold_signature_length_mismatch_reverts() {
+        let env = Env::default();
+        env.ledger().set_sequence_number(100);
+        let contract_id = env.register_contract(None, SpooVaultStellar);
+        let client = SpooVaultStellarClient::new(&env, &contract_id);
+
+        let message_bytes = b"LengthMismatchCheck";
+        let message = Bytes::from_slice(&env, message_bytes);
+        let (sigs, mut pks) = build_ed25519_threshold_batch(&env, &[1, 2], message_bytes, 779, 500);
+        pks.pop_back();
+
+        client.verify_threshold_signatures(&message, &sigs, &pks, &1, &779, &500);
+    }
+}
+
+/// Targeted tests derived from `cargo-mutants` analysis on Soroban auth checks
+/// and timeout/release-condition logic (Issue #343).
+mod mutation_regression_tests {
+    use super::*;
+
+    #[test]
+    #[should_panic(expected = "No valid invite found")]
+    fn test_accept_guardian_invite_rejects_uninvited_vault_when_other_invite_pending() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, SpooVaultStellar);
+        let client = SpooVaultStellarClient::new(&env, &contract_id);
+
+        let creator1 = Address::generate(&env);
+        let creator2 = Address::generate(&env);
+        let g1 = Address::generate(&env);
+        let g2 = Address::generate(&env);
+
+        // g1 is invited ONLY to vault 1; vault 2 invites g2 instead.
+        let _vault1 = client.create_vault(
+            &creator1,
+            &String::from_str(&env, "Vault 1"),
+            &String::from_str(&env, "Desc 1"),
+            &vec![&env, g1.clone()],
+            &1,
+        );
+        let vault2 = client.create_vault(
+            &creator2,
+            &String::from_str(&env, "Vault 2"),
+            &String::from_str(&env, "Desc 2"),
+            &vec![&env, g2.clone()],
+            &1,
+        );
+
+        // Must not reuse g1's unaccepted vault1 invite to join vault2
+        // (kills `invite.vault_id == vault_id && !invite.accepted` -> `||`).
+        client.accept_guardian_invite(&g1, &vault2);
+    }
+
+    #[test]
+    fn test_accept_guardian_invite_marks_only_target_vault_accepted() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register_contract(None, SpooVaultStellar);
+        let client = SpooVaultStellarClient::new(&env, &contract_id);
+
+        let creator = Address::generate(&env);
+        let guardian = Address::generate(&env);
+
+        let vault1 = client.create_vault(
+            &creator,
+            &String::from_str(&env, "Vault 1"),
+            &String::from_str(&env, "Desc 1"),
+            &vec![&env, guardian.clone()],
+            &1,
+        );
+        let vault2 = client.create_vault(
+            &creator,
+            &String::from_str(&env, "Vault 2"),
+            &String::from_str(&env, "Desc 2"),
+            &vec![&env, guardian.clone()],
+            &1,
+        );
+
+        client.accept_guardian_invite(&guardian, &vault2);
+
+        let invites = client.get_invites(&guardian);
+        assert_eq!(invites.len(), 2);
+        let inv1 = invites.get(0).unwrap();
+        let inv2 = invites.get(1).unwrap();
+        assert_eq!(inv1.vault_id, vault1);
+        assert!(!inv1.accepted, "Vault 1 invite must remain unaccepted");
+        assert_eq!(inv2.vault_id, vault2);
+        assert!(inv2.accepted, "Vault 2 invite must be marked accepted");
+    }
+
+    #[test]
+    #[should_panic(expected = "Invite expired")]
+    fn test_accept_guardian_invite_rejects_expired_invite() {
+        let env = Env::default();
+        env.mock_all_auths();
+        env.ledger().set_timestamp(10_000);
+        let contract_id = env.register_contract(None, SpooVaultStellar);
+        let client = SpooVaultStellarClient::new(&env, &contract_id);
+
+        let creator = Address::generate(&env);
+        let guardian = Address::generate(&env);
+        let vault_id = client.create_vault(
+            &creator,
+            &String::from_str(&env, "Expiring Invite Vault"),
+            &String::from_str(&env, "Desc"),
+            &vec![&env, guardian.clone()],
+            &1,
+        );
+
+        let invite = client.get_invites(&guardian).get(0).unwrap();
+        // Exact expiration boundary: timestamp == expires_at must be rejected.
+        env.ledger().set_timestamp(invite.expires_at);
+        client.accept_guardian_invite(&guardian, &vault_id);
+    }
+
+    #[test]
+    #[should_panic(expected = "Request expired")]
+    fn test_approve_access_rejects_expired_request() {
+        let env = Env::default();
+        env.mock_all_auths();
+        env.ledger().set_timestamp(20_000);
+        let contract_id = env.register_contract(None, SpooVaultStellar);
+        let client = SpooVaultStellarClient::new(&env, &contract_id);
+
+        let creator = Address::generate(&env);
+        let g1 = Address::generate(&env);
+        let requester = Address::generate(&env);
+
+        let vault_id = client.create_vault(
+            &creator,
+            &String::from_str(&env, "Expiring Request Vault"),
+            &String::from_str(&env, "Desc"),
+            &vec![&env, g1.clone()],
+            &1,
+        );
+        client.accept_guardian_invite(&g1, &vault_id);
+
+        let doc_id = client.add_document(
+            &creator,
+            &vault_id,
+            &String::from_str(&env, "meta"),
+            &String::from_str(&env, "ipfs-hash"),
+            &AccessLevel::Read,
+            &ReleaseCondition::Anytime,
+            &Vec::new(&env),
+            &Vec::new(&env),
+        );
+        let req_id = client.request_access(&requester, &doc_id);
+        let req = client.get_access_request(&req_id).unwrap();
+
+        // Exact expiration boundary: timestamp == request.expires_at must panic.
+        env.ledger().set_timestamp(req.expires_at);
+        client.approve_access(&g1, &req_id, &None);
+    }
+
+    #[test]
+    fn test_authorize_keeper_rejects_expiry_equal_to_now() {
+        let env = Env::default();
+        env.mock_all_auths();
+        env.ledger().set_timestamp(50_000);
+        let contract_id = env.register_contract(None, SpooVaultStellar);
+        let client = SpooVaultStellarClient::new(&env, &contract_id);
+
+        let creator = Address::generate(&env);
+        let guardian = Address::generate(&env);
+        let keeper = Address::generate(&env);
+        let vault_id = client.create_vault(
+            &creator,
+            &String::from_str(&env, "Keeper Boundary Vault"),
+            &String::from_str(&env, "Desc"),
+            &vec![&env, guardian],
+            &1,
+        );
+
+        let res = client.try_authorize_keeper(&creator, &vault_id, &keeper, &50_000);
+        assert_eq!(res, Err(Ok(RelayerError::ExpiryInPast)));
+    }
+
+    #[test]
+    fn test_release_condition_post_death_requires_both_timestamp_and_sequence() {
+        let env = Env::default();
+        env.mock_all_auths();
+        env.ledger().set_timestamp(100_000);
+        env.ledger().set_sequence_number(100);
+        let contract_id = env.register_contract(None, SpooVaultStellar);
+        let client = SpooVaultStellarClient::new(&env, &contract_id);
+
+        let creator = Address::generate(&env);
+        let g1 = Address::generate(&env);
+        let beneficiary = Address::generate(&env);
+
+        let vault_id = client.create_vault(
+            &creator,
+            &String::from_str(&env, "PostDeath Vault"),
+            &String::from_str(&env, "Desc"),
+            &vec![&env, g1.clone()],
+            &1,
+        );
+        client.accept_guardian_invite(&g1, &vault_id);
+
+        let inactivity_period = 24 * 60 * 60u64; // 1 day
+        client.configure_vault_release(&creator, &vault_id, &inactivity_period);
+
+        let doc_id = client.add_document(
+            &creator,
+            &vault_id,
+            &String::from_str(&env, "will"),
+            &String::from_str(&env, "ipfs-will"),
+            &AccessLevel::Read,
+            &ReleaseCondition::PostDeathOnly,
+            &Vec::new(&env),
+            &Vec::new(&env),
+        );
+
+        // 1. Neither timestamp nor sequence elapsed -> blocked
+        assert!(client.try_request_access(&beneficiary, &doc_id).is_err());
+
+        // 2. Timestamp elapsed, sequence NOT elapsed -> still blocked
+        env.ledger().set_timestamp(100_000 + inactivity_period);
+        env.ledger()
+            .set_sequence_number(100 + MIN_POST_DEATH_SEQUENCE_DELTA - 1);
+        assert!(client.try_request_access(&beneficiary, &doc_id).is_err());
+
+        // 3. Sequence elapsed, timestamp NOT elapsed -> still blocked
+        env.ledger().set_timestamp(100_000 + inactivity_period - 1);
+        env.ledger()
+            .set_sequence_number(100 + MIN_POST_DEATH_SEQUENCE_DELTA);
+        assert!(client.try_request_access(&beneficiary, &doc_id).is_err());
+
+        // 4. Both timestamp AND sequence at exact threshold -> unlocked
+        env.ledger().set_timestamp(100_000 + inactivity_period);
+        env.ledger()
+            .set_sequence_number(100 + MIN_POST_DEATH_SEQUENCE_DELTA);
+        let req_id = client.request_access(&beneficiary, &doc_id);
+        assert!(req_id > 0);
+    }
+
+    #[test]
+    fn test_release_condition_live_only_blocks_after_inactivity_death() {
+        let env = Env::default();
+        env.mock_all_auths();
+        env.ledger().set_timestamp(100_000);
+        env.ledger().set_sequence_number(100);
+        let contract_id = env.register_contract(None, SpooVaultStellar);
+        let client = SpooVaultStellarClient::new(&env, &contract_id);
+
+        let creator = Address::generate(&env);
+        let g1 = Address::generate(&env);
+        let requester = Address::generate(&env);
+
+        let vault_id = client.create_vault(
+            &creator,
+            &String::from_str(&env, "LiveOnly Vault"),
+            &String::from_str(&env, "Desc"),
+            &vec![&env, g1.clone()],
+            &1,
+        );
+        client.accept_guardian_invite(&g1, &vault_id);
+
+        let inactivity_period = 24 * 60 * 60u64;
+        client.configure_vault_release(&creator, &vault_id, &inactivity_period);
+
+        let doc_id = client.add_document(
+            &creator,
+            &vault_id,
+            &String::from_str(&env, "live-doc"),
+            &String::from_str(&env, "ipfs-live"),
+            &AccessLevel::Read,
+            &ReleaseCondition::LiveOnly,
+            &Vec::new(&env),
+            &Vec::new(&env),
+        );
+
+        // Allowed while creator is active
+        let req_id = client.request_access(&requester, &doc_id);
+        assert!(req_id > 0);
+
+        // Blocked once both timestamp and sequence pass the post-death threshold
+        env.ledger().set_timestamp(100_000 + inactivity_period);
+        env.ledger()
+            .set_sequence_number(100 + MIN_POST_DEATH_SEQUENCE_DELTA);
+        assert!(client.try_request_access(&requester, &doc_id).is_err());
+    }
+
+    #[test]
+    fn test_release_condition_emergency_only_unlocks_when_dead_without_emergency_mode() {
+        let env = Env::default();
+        env.mock_all_auths();
+        env.ledger().set_timestamp(100_000);
+        env.ledger().set_sequence_number(100);
+        let contract_id = env.register_contract(None, SpooVaultStellar);
+        let client = SpooVaultStellarClient::new(&env, &contract_id);
+
+        let creator = Address::generate(&env);
+        let g1 = Address::generate(&env);
+        let beneficiary = Address::generate(&env);
+
+        let vault_id = client.create_vault(
+            &creator,
+            &String::from_str(&env, "EmergencyOrDead Vault"),
+            &String::from_str(&env, "Desc"),
+            &vec![&env, g1.clone()],
+            &1,
+        );
+        client.accept_guardian_invite(&g1, &vault_id);
+
+        let inactivity_period = 24 * 60 * 60u64;
+        client.configure_vault_release(&creator, &vault_id, &inactivity_period);
+
+        let doc_id = client.add_document(
+            &creator,
+            &vault_id,
+            &String::from_str(&env, "emergency-doc"),
+            &String::from_str(&env, "ipfs-emerg"),
+            &AccessLevel::Read,
+            &ReleaseCondition::EmergencyOnly,
+            &Vec::new(&env),
+            &Vec::new(&env),
+        );
+
+        // Blocked while alive and emergency_mode is false
+        assert!(client.try_request_access(&beneficiary, &doc_id).is_err());
+
+        // Unlocked once inactivity death threshold is reached even without emergency_mode
+        env.ledger().set_timestamp(100_000 + inactivity_period);
+        env.ledger()
+            .set_sequence_number(100 + MIN_POST_DEATH_SEQUENCE_DELTA);
+        let req_id = client.request_access(&beneficiary, &doc_id);
+        assert!(req_id > 0);
     }
 }

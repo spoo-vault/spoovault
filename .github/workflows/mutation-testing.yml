@@ -1,0 +1,65 @@
+name: Soroban Mutation Testing (cargo-mutants)
+
+on:
+  pull_request:
+    branches: [main, master, dev]
+    paths:
+      - "contracts-stellar/**"
+      - "scripts/mutate-stellar.mjs"
+      - ".github/workflows/mutation-testing.yml"
+  schedule:
+    - cron: "0 4 * * 0"
+  workflow_dispatch:
+    inputs:
+      full_suite:
+        description: "Run cargo-mutants across all contracts-stellar modules instead of only auth/timeout paths"
+        type: boolean
+        default: false
+
+concurrency:
+  group: mutation-testing-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  soroban-mutants:
+    name: cargo-mutants (Soroban auth & timeout paths)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            contracts-stellar/target
+          key: ${{ runner.os }}-cargo-mutants-${{ hashFiles('contracts-stellar/Cargo.lock') }}
+
+      - name: Install cargo-mutants
+        uses: taiki-e/install-action@cargo-mutants
+
+      - name: Run mutation tests
+        working-directory: contracts-stellar
+        run: |
+          if [ "${{ github.event_name == 'schedule' || inputs.full_suite == true }}" = "true" ]; then
+            cargo mutants --output mutants.out --timeout 120
+          else
+            cargo mutants \
+              --output mutants.out \
+              --timeout 120 \
+              --re '(accept_guardian_invite|approve_access|authorize_keeper|revoke_keeper|prove_life|configure_vault_release|set_emergency_mode|set_emergency_jitter_window|fulfill_emergency_unlock_delay|is_emergency_unlock_mature|is_release_condition_satisfied|deactivate_vault|revoke_access|relay_revoke_access|verify_threshold_signatures_internal)'
+          fi
+
+      - name: Upload mutation testing report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: soroban-mutants-report
+          path: contracts-stellar/mutants.out
+          if-no-files-found: warn

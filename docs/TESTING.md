@@ -15,6 +15,7 @@ with Echidna, Medusa, cargo-fuzz, and proptest).
 | EVM contract tests | `npm run test:contracts` | Hardhat unit/scenario tests in `test/*.cjs` |
 | Soroban contract tests | `npm run test:stellar` | Deterministic scenarios (`src/test.rs`) **and** the property-based fuzz suite (`src/fuzz_test.rs`) |
 | Soroban coverage | `npm run test:stellar:coverage` | `cargo-tarpaulin`, see [CONTRIBUTING.md](../CONTRIBUTING.md) |
+| Soroban mutation testing | `npm run test:stellar:mutants` | `cargo-mutants` on auth checks & timeout logic, see [MUTATION_TESTING.md](MUTATION_TESTING.md) |
 | Echidna | see below | Property fuzzing of `SpooVault.sol` |
 | Medusa | see below | Invariant fuzzing of `SpooVault.sol` (same harness as Echidna) |
 | cargo-fuzz | see below | Coverage-guided fuzzing of the Soroban contract's call state machine |
@@ -22,7 +23,8 @@ with Echidna, Medusa, cargo-fuzz, and proptest).
 | E2E | `npx playwright test` (see `e2e/README.md`) | Browser + wallet flows |
 
 All of the above run in CI; see `.github/workflows/ci.yml`,
-`.github/workflows/coverage.yml`, and `.github/workflows/fuzzing.yml`.
+`.github/workflows/coverage.yml`, `.github/workflows/fuzzing.yml`, and
+`.github/workflows/mutation-testing.yml`.
 
 ---
 
